@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>CESTIC - Navidad WebAR Holograma</title>
+  <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      touch-action: none;
+    }
+
+    .mindar-ui-loading,
+    .a-enter-vr,
+    .a-enter-ar,
+    .a-enter-vr-button,
+    .a-enter-ar-button {
+      display: none !important;
+    }
+
+    #hud {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(6, 18, 38, 0.88);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #66e3ff;
+      padding: 14px 22px;
+      border-radius: 14px;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.4px;
+      z-index: 9999;
+      pointer-events: none;
+      border: 1px solid rgba(0, 210, 255, 0.45);
+      text-align: center;
+      width: 84%;
+      max-width: 360px;
+      box-shadow: 0 0 20px rgba(0, 195, 255, 0.25), inset 0 0 12px rgba(0, 195, 255, 0.12);
+    }
+
+    #status-text {
+      display: block;
+      margin-bottom: 8px;
+      text-shadow: 0 0 8px rgba(0, 210, 255, 0.6);
+    }
+
+    #progress-container {
+      width: 100%;
+      height: 6px;
+      background: rgba(0, 140, 200, 0.2);
+      border-radius: 4px;
+      overflow: hidden;
+      border: 1px solid rgba(0, 210, 255, 0.3);
+    }
+
+    #progress-bar {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #0077ff, #00e5ff, #80f5ff);
+      box-shadow: 0 0 10px #00e5ff;
+      transition: width 0.2s ease-out;
+    }
+
+    #gesture-tip {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(6, 18, 38, 0.72);
+      color: #80f5ff;
+      padding: 7px 16px;
+      border-radius: 20px;
+      font-size: 11px;
+      letter-spacing: 0.3px;
+      border: 1px solid rgba(0, 210, 255, 0.35);
+      z-index: 9998;
+      pointer-events: none;
+      display: none;
+      white-space: nowrap;
+    }
+  </style>
+  <script>
+    // Gestos táctiles (1 dedo girar, 2 dedos zoom)
+    AFRAME.registerComponent('touch-inspect', {
+      schema: {
+        minScale: { type: 'number', default: 0.6 },
+        maxScale: { type: 'number', default: 2.8 }
+      },
+      init: function () {
+        this.currentScale = 1.0;
+        this.rotZ = 0;
+        this.isDragging = false;
+        this.prevX = 0;
+        this.prevDist = 0;
+
+        const canvas = document.body;
+
+        canvas.addEventListener('touchstart', (e) => {
+          if (e.touches.length === 1) {
+            this.isDragging = true;
+            this.prevX = e.touches[0].clientX;
+          } else if (e.touches.length === 2) {
+            this.isDragging = false;
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            this.prevDist = Math.hypot(dx, dy);
+          }
+        }, { passive: true });
+
+        canvas.addEventListener('touchmove', (e) => {
+          if (e.touches.length === 1 && this.isDragging) {
+            const dx = e.touches[0].clientX - this.prevX;
+            this.prevX = e.touches[0].clientX;
+            this.rotZ += dx * 0.65;
+            this.el.object3D.rotation.z = THREE.MathUtils.degToRad(this.rotZ);
+          } else if (e.touches.length === 2 && this.prevDist > 0) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const dist = Math.hypot(dx, dy);
+            const factor = dist / this.prevDist;
+            this.prevDist = dist;
+
+            this.currentScale = THREE.MathUtils.clamp(
+              this.currentScale * factor,
+              this.data.minScale,
+              this.data.maxScale
+            );
+            this.el.object3D.scale.set(this.currentScale, this.currentScale, this.currentScale);
+          }
+        }, { passive: true });
+
+        canvas.addEventListener('touchend', () => {
+          this.isDragging = false;
+          this.prevDist = 0;
+        });
+      }
+    });
+
+    // Efecto Matrix digital azul + destellos de datos ascendiendo desde el escudo
+    AFRAME.registerComponent('cestic-matrix-aura', {
+      init: function () {
+        // 1. Cilindro envolvente traslúcido con flujo de código binario / Matrix cian
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, 512, 512);
+
+        const cols = 32;
+        const colW = 512 / cols;
+        ctx.font = 'bold 14px monospace';
+        ctx.textAlign = 'center';
+
+        for (let c = 0; c < cols; c++) {
+          const x = c * colW + colW * 0.5;
+          const streamLen = 6 + Math.floor(Math.random() * 14);
+          const startY = Math.floor(Math.random() * 28);
+          for (let r = 0; r < streamLen; r++) {
+            const y = ((startY + r) % 30) * 17 + 12;
+            const alpha = (1 - r / streamLen) * 0.85;
+            ctx.fillStyle = r === 0
+              ? `rgba(210, 250, 255, ${alpha})`
+              : `rgba(0, 215, 255, ${alpha * 0.75})`;
+            const char = Math.random() > 0.5 ? '1' : '0';
+            ctx.fillText(char, x, y);
+          }
+        }
+
+        this.matrixTex = new THREE.CanvasTexture(canvas);
+        this.matrixTex.wrapS = THREE.RepeatWrapping;
+        this.matrixTex.wrapT = THREE.RepeatWrapping;
+        this.matrixTex.repeat.set(2, 1);
+
+        const cylGeo = new THREE.CylinderGeometry(0.31, 0.295, 0.52, 48, 1, true);
+        cylGeo.rotateX(Math.PI / 2);
+        cylGeo.translate(0, 0, 0.26);
+
+        const cylMat = new THREE.MeshBasicMaterial({
+          map: this.matrixTex,
+          transparent: true,
+          opacity: 0.42,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        });
+
+        this.matrixCyl = new THREE.Mesh(cylGeo, cylMat);
+        this.el.object3D.add(this.matrixCyl);
+
+        // 2. Destellos y motas de energía azul flotando alrededor del holograma
+        const sparkCount = 95;
+        const sparkGeo = new THREE.BufferGeometry();
+        const positions = new Float32Array(sparkCount * 3);
+        this.sparkSpeeds = new Float32Array(sparkCount);
+
+        for (let i = 0; i < sparkCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = 0.08 + Math.random() * 0.26;
+          positions[i * 3] = Math.cos(angle) * radius;
+          positions[i * 3 + 1] = Math.sin(angle) * radius;
+          positions[i * 3 + 2] = Math.random() * 0.55;
+          this.sparkSpeeds[i] = 0.06 + Math.random() * 0.12;
+        }
+
+        sparkGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+        const sCanvas = document.createElement('canvas');
+        sCanvas.width = 64;
+        sCanvas.height = 64;
+        const sCtx = sCanvas.getContext('2d');
+        const grad = sCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+        grad.addColorStop(0.35, 'rgba(0, 229, 255, 0.85)');
+        grad.addColorStop(1, 'rgba(0, 120, 255, 0)');
+        sCtx.fillStyle = grad;
+        sCtx.fillRect(0, 0, 64, 64);
+
+        const sparkMat = new THREE.PointsMaterial({
+          map: new THREE.CanvasTexture(sCanvas),
+          size: 0.024,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+
+        this.sparks = new THREE.Points(sparkGeo, sparkMat);
+        this.el.object3D.add(this.sparks);
+      },
+      tick: function (time, delta) {
+        const dt = Math.min(delta * 0.001, 0.05);
+        if (this.matrixTex) {
+          this.matrixTex.offset.y -= dt * 0.35;
+          this.matrixTex.offset.x += dt * 0.03;
+        }
+        if (this.sparks) {
+          const pos = this.sparks.geometry.attributes.position.array;
+          for (let i = 0; i < this.sparkSpeeds.length; i++) {
+            pos[i * 3 + 2] += this.sparkSpeeds[i] * dt;
+            if (pos[i * 3 + 2] > 0.56) {
+              pos[i * 3 + 2] = 0.01;
+            }
+          }
+          this.sparks.geometry.attributes.position.needsUpdate = true;
+        }
+      }
+    });
+
+    AFRAME.registerComponent('tripo-hologram-loader', {
+      schema: {
+        url: { type: 'string', default: './modelo.glb' },
+        targetSize: { type: 'number', default: 0.62 },
+        rotateX: { type: 'number', default: 52 }
+      },
+      init: function () {
+        const statusText = document.getElementById('status-text');
+        const progressBar = document.getElementById('progress-bar');
+        const progressContainer = document.getElementById('progress-container');
+        const el = this.el;
+        this.holoUniforms = [];
+
+        const loader = new THREE.GLTFLoader();
+
+        if (THREE.DRACOLoader) {
+          const dracoLoader = new THREE.DRACOLoader();
+          dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+          loader.setDRACOLoader(dracoLoader);
+        }
+
+        loader.load(
+          this.data.url,
+          (gltf) => {
+            const obj = gltf.scene;
+            if (progressBar) progressBar.style.width = '100%';
+            if (statusText) statusText.innerText = "Generando proyección holográfica...";
+
+            obj.traverse((child) => {
+              if (child.isMesh) {
+                const origMat = Array.isArray(child.material) ? child.material[0] : child.material;
+                const origMap = origMat && origMat.map ? origMat.map : null;
+
+                const uniforms = {
+                  uTime: { value: 0 },
+                  uColorDark: { value: new THREE.Color('#041c38') },
+                  uColorMid: { value: new THREE.Color('#0b6ec9') },
+                  uColorRim: { value: new THREE.Color('#66f2ff') },
+                  uMap: { value: origMap },
+                  uHasMap: { value: origMap ? 1.0 : 0.0 }
+                };
+
+                const holoMat = new THREE.ShaderMaterial({
+                  uniforms: uniforms,
+                  transparent: true,
+                  depthWrite: true,
+                  side: THREE.DoubleSide,
+                  blending: THREE.NormalBlending,
+                  vertexShader: `
+                    varying vec3 vNormalWorld;
+                    varying vec3 vViewDir;
+                    varying vec3 vWorldPos;
+                    varying vec2 vUv;
+                    void main() {
+                      vUv = uv;
+                      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+                      vWorldPos = worldPosition.xyz;
+                      vNormalWorld = normalize(mat3(modelMatrix) * normal);
+                      vViewDir = normalize(cameraPosition - worldPosition.xyz);
+                      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+                    }
+                  `,
+                  fragmentShader: `
+                    uniform float uTime;
+                    uniform vec3 uColorDark;
+                    uniform vec3 uColorMid;
+                    uniform vec3 uColorRim;
+                    uniform sampler2D uMap;
+                    uniform float uHasMap;
+                    varying vec3 vNormalWorld;
+                    varying vec3 vViewDir;
+                    varying vec3 vWorldPos;
+                    varying vec2 vUv;
+
+                    void main() {
+                      vec3 N = normalize(vNormalWorld);
+                      vec3 V = normalize(vViewDir);
+
+                      vec3 lightDir = normalize(vec3(0.4, 0.8, 0.6));
+                      float diff = max(dot(N, lightDir), 0.0) * 0.65 + 0.35;
+
+                      float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+                      float fresnel = pow(1.0 - ndotv, 2.4);
+
+                      float scanline = sin(vWorldPos.y * 180.0 - uTime * 4.0) * 0.5 + 0.5;
+                      scanline = mix(0.88, 1.04, scanline);
+
+                      float sweep = pow(sin(vWorldPos.y * 10.0 - uTime * 2.2) * 0.5 + 0.5, 5.0) * 0.35;
+
+                      float texLum = 0.75;
+                      if (uHasMap > 0.5) {
+                        vec4 texel = texture2D(uMap, vUv);
+                        texLum = dot(texel.rgb, vec3(0.299, 0.587, 0.114)) * 1.15 + 0.2;
+                      }
+
+                      vec3 bodyCol = mix(uColorDark, uColorMid, diff * texLum);
+                      vec3 finalCol = mix(bodyCol, uColorRim, clamp(fresnel * 1.25 + sweep, 0.0, 1.0)) * scanline;
+                      float alpha = clamp(0.88 + fresnel * 0.10, 0.88, 0.98);
+
+                      gl_FragColor = vec4(finalCol, alpha);
+                    }
+                  `
+                });
+
+                child.material = holoMat;
+                child.frustumCulled = false;
+                this.holoUniforms.push(uniforms);
+              }
+            });
+
+            obj.rotation.x = THREE.MathUtils.degToRad(this.data.rotateX);
+            obj.updateMatrixWorld(true);
+
+            const box = new THREE.Box3().setFromObject(obj);
+            const size = new THREE.Vector3();
+            box.getSize(size);
+            const maxDim = Math.max(size.x, size.y, size.z);
+            if (maxDim > 0) {
+              obj.scale.multiplyScalar(this.data.targetSize / maxDim);
+            }
+
+            obj.updateMatrixWorld(true);
+            const sBox = new THREE.Box3().setFromObject(obj);
+            const center = new THREE.Vector3();
+            sBox.getCenter(center);
+
+            obj.position.x -= center.x;
+            obj.position.y -= center.y;
+            obj.position.z -= sBox.min.z;
+
+            el.setObject3D('mesh', obj);
+
+            if (progressContainer) progressContainer.style.display = 'none';
+            if (statusText) statusText.innerText = "Holograma listo · Apunta al escudo de CESTIC";
+          },
+          (xhr) => {
+            if (xhr.lengthComputable && statusText && progressBar) {
+              const pct = Math.min(100, Math.round((xhr.loaded / xhr.total) * 100));
+              progressBar.style.width = pct + '%';
+              statusText.innerText = "Cargando holograma 3D: " + pct + "%";
+            } else if (statusText) {
+              statusText.innerText = "Cargando holograma 3D: " + (xhr.loaded / 1048576).toFixed(1) + " MB";
+            }
+          },
+          (err) => {
+            console.error("Error cargando GLB:", err);
+            if (progressContainer) progressContainer.style.display = 'none';
+            if (statusText) statusText.innerText = "Error cargando modelo.glb: verifica el archivo";
+          }
+        );
+      },
+      tick: function (time) {
+        const t = time * 0.001;
+        for (let i = 0; i < this.holoUniforms.length; i++) {
+          this.holoUniforms[i].uTime.value = t;
+        }
+      }
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const sceneEl = document.querySelector('a-scene');
+      const hud = document.getElementById('hud');
+      const statusText = document.getElementById('status-text');
+      const progressContainer = document.getElementById('progress-container');
+      const gestureTip = document.getElementById('gesture-tip');
+      const target = document.getElementById('target-escudo');
+      const wrapper = document.getElementById('modelo-wrapper');
+
+      sceneEl.addEventListener("arReady", () => {
+        document.querySelectorAll('.mindar-ui-overlay').forEach(el => {
+          if (!el.classList.contains('mindar-ui-scanning')) {
+            el.style.display = 'none';
+          }
+        });
+      });
+
+      sceneEl.addEventListener("arError", (event) => {
+        if (progressContainer) progressContainer.style.display = 'none';
+        const detail = event && event.detail ? JSON.stringify(event.detail) : "permisos o archivo .mind";
+        if (statusText) statusText.innerText = "Error cámara/rastreo: " + detail;
+      });
+
+      target.addEventListener("targetFound", () => {
+        hud.style.display = "none";
+        gestureTip.style.display = "block";
+        wrapper.setAttribute('scale', '1 1 1');
+      });
+
+      target.addEventListener("targetLost", () => {
+        hud.style.display = "block";
+        gestureTip.style.display = "none";
+        if (progressContainer) progressContainer.style.display = 'none';
+        if (statusText) statusText.innerText = "Enfoca de nuevo el escudo de CESTIC";
+      });
+    });
+  </script>
+</head>
+
+<body>
+  <div id="hud">
+    <span id="status-text">Iniciando proyección holográfica...</span>
+    <div id="progress-container">
+      <div id="progress-bar"></div>
+    </div>
+  </div>
+
+  <div id="gesture-tip">1 dedo: girar · 2 dedos: zoom</div>
+
+  <a-scene
+    mindar-image="imageTargetSrc: ./escudo.mind; uiLoading: no; uiScanning: yes; filterMinCF: 0.00025; filterBeta: 0.002; warmupTolerance: 2; missTolerance: 14;"
+    color-space="sRGB" renderer="colorManagement: true, antialias: true" xr-mode-ui="enabled: false"
+    vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+
+    <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+
+    <a-entity id="target-escudo" mindar-image-target="targetIndex: 0">
+      <a-entity id="modelo-wrapper" scale="1 1 1" touch-inspect="minScale: 0.6; maxScale: 2.8">
+        <!-- Efecto Matrix binario azul + destellos ascendentes (sin el anillo geométrico exterior) -->
+        <a-entity cestic-matrix-aura></a-entity>
+        <!-- Belén 3D holográfico inclinado -->
+        <a-entity id="modelo-entidad" tripo-hologram-loader="url: ./modelo.glb; targetSize: 0.62; rotateX: 52">
+        </a-entity>
+      </a-entity>
+    </a-entity>
+
+  </a-scene>
+</body>
+
+</html>
